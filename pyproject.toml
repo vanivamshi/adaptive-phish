@@ -1,0 +1,13 @@
+[project]
+name = "adaptive-phish"
+version = "0.1.0"
+description = "Malicious-domain detection at scale, under real drift and an adaptive attacker"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas", "pyarrow", "scipy", "scikit-learn", "lightgbm", "tldextract",
+                "requests", "rapidfuzz", "wordfreq", "joblib", "matplotlib", "tabulate"]
+
+[tool.setuptools]
+packages = ["aph"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
