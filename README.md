@@ -4,9 +4,14 @@ Malicious-domain detection **at scale** (2.9M labelled domains, 22 web-graph rel
 **over five years of real attacker drift** and against a **simulated adaptive attacker** that edits
 real domain names, with a defender that retrains.
 
-> Status: data pipeline, drift and cross-source experiments are complete (results below).
-> The adaptive-attacker game (`python -m aph attack`) and the web-scale scan (`python -m aph scale`)
-> are implemented and tested but have not been run at full size yet.
+> Status: data pipeline, drift and cross-source experiments are complete (results below, and the
+> charts under `results/` are checked in). The adaptive-attacker game (`python -m aph attack`) and
+> the web-scale scan (`python -m aph scale`) are implemented and pass the test suite end-to-end, but
+> have not been run at full size yet.
+>
+> **New here?** Jump to [Reproduce](#reproduce): `pip install -e . pytest && python -m pytest -q`
+> exercises every stage on self-contained synthetic data in seconds, with no downloads. The full
+> pipeline needs ~50 GB of streamed Common Crawl data and is described step by step below.
 
 ## Data
 
@@ -86,21 +91,70 @@ A small preliminary run (150 flagged domains) indicates: free cosmetic edits eva
 still evades 96%; canonicalisation cuts free evasion to 41% and forces about half of the remaining evasions to give
 up the name; a full dictionary rename beats every name-based detector. These numbers will be replaced by the full run.
 
-## Run
+## Reproduce
+
+### Requirements
+
+* **Python ≥ 3.10.** Dependencies are pinned in `requirements.txt` and declared in `pyproject.toml`.
+* **Command-line tools on `PATH`:** `curl`, `mawk`, `git`, and `bash` (the graph/scale stream is a
+  `curl | pigz | mawk` pipeline using `set -o pipefail`). `pigz` is used if present and falls back to
+  `gzip`. On Debian/Ubuntu: `sudo apt-get install curl pigz mawk git`.
+* **Network egress** to `hole.cert.pl` (CERT Polska logs), `github.com` (Phishing.Database),
+  `tranco-list.eu` (Tranco), and `data.commoncrawl.org` (web-graph releases).
+* **Resources for the full run:** ~50 GB is *downloaded* across the 22 graph releases but **streamed,
+  not stored** — local disk stays in the low single-digit GB (feeds + per-domain feature parquets).
+  `drift` is the main CPU cost (~45 min on 10 cores); `scale` scores ~100–133M domains for one release.
+
+### 0. Install and smoke-test (no downloads)
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e . pytest
-.venv/bin/python -m aph labels     # CERT Polska logs, Phishing.Database history, Tranco, long-tail sample
-.venv/bin/python -m aph graph      # 22 Common Crawl ranks files, streamed (~50 GB downloaded, not stored)
-.venv/bin/python -m aph features
-.venv/bin/python -m aph drift      # ~45 min on 10 CPUs
-.venv/bin/python -m aph attack
-.venv/bin/python -m aph scale      # scores every domain of a graph release (~133M)
-.venv/bin/python -m aph report
-.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest -q          # 9 tests; every stage runs on synthetic in-memory data
 ```
 
-CPU count is taken from the container's cgroup quota (`APH_CPUS` overrides): many containers report every host core.
+Start here to confirm the environment works. The tests build tiny labels, graph, feature, and attack
+inputs on the fly, so they need no network and finish in seconds.
+
+### 1. Full pipeline
+
+Run the steps in order (each reads the previous step's output from `data/`, writes to `data/` or
+`results/`, and is safe to re-run — cached releases and feeds are reused):
+
+```bash
+.venv/bin/python -m aph labels     # feeds  -> data/labels.parquet, data/labels_stats.json
+.venv/bin/python -m aph graph      # 22 Common Crawl ranks files, streamed -> data/graph_features.parquet
+.venv/bin/python -m aph features   # labels + lexical + graph -> data/features.parquet
+.venv/bin/python -m aph drift      # ~45 min / 10 cores -> results/{drift.csv, cross_source.csv, feature_drift.json}
+.venv/bin/python -m aph attack     # tiered attacker vs. retraining defender -> results/attack.json
+.venv/bin/python -m aph scale      # scores every domain of one release (~100–133M) -> results/scale.json
+.venv/bin/python -m aph report     # -> results/SUMMARY.md and all charts (needs labels_stats + the results above)
+```
+
+| Step | Downloads / streams | Produces | Notes |
+|---|---|---|---|
+| `labels` | CERT Polska logs, a partial `git clone` of Phishing.Database, Tranco top-1M, one CC release for the long-tail sample | `data/labels.parquet`, `data/labels_stats.json` | raw feeds cached under `data/raw/` |
+| `graph` | 22 CC ranks files (~50 GB total, streamed) | `data/graph_features.parquet` | per-release hits cached under `data/graph/`; re-runs skip cached releases |
+| `features` | — | `data/features.parquet`, `data/lexical.parquet` | pure-CPU feature build |
+| `drift` | — | `results/drift.csv`, `results/cross_source.csv`, `results/feature_drift.json` | ~45 min on 10 cores |
+| `attack` | — | `results/attack.json`, `results/attack_round0_examples.csv` | beam search + retraining rounds |
+| `scale` | one CC release (~100–133M domains, streamed) | `results/scale.json` | reports throughput and peak RSS |
+| `report` | — | `results/SUMMARY.md`, `*.png` charts | reads `data/labels_stats.json` + the `results/*` above |
+
+### Configuration
+
+Overridable via environment variables (see `aph/config.py`):
+
+* `APH_DATA` — data directory (default `./data`, git-ignored).
+* `APH_RESULTS` — results directory (default `./results`).
+* `APH_CPUS` — worker count. Otherwise taken from the container's cgroup CPU quota, because many
+  containers report every host core in `os.cpu_count()` while being throttled to far fewer.
+
+### What is checked in
+
+`results/drift.csv`, `results/cross_source.csv`, `results/feature_drift.json` and the `drift_*.png`
+charts are committed, so the drift and cross-source findings above can be inspected without rerunning
+anything. `data/` is git-ignored and regenerated by the pipeline; `attack`/`scale`/`report` outputs
+are produced by their steps.
 
 ## Layout
 
